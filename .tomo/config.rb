@@ -53,9 +53,10 @@ environment :production do
     QUEUE_DATABASE_NAME: "pub_production_queue",
     CABLE_DATABASE_NAME: "pub_production_cable",
     CACHE_DATABASE_NAME: "pub_production_cache",
-    DATABASE_USERNAME: "pub",
-    DATABASE_PASSWORD: :prompt,
-    DATABASE_HOST: "127.0.0.1",
+    POSTGRES_USER: "pub",
+    POSTGRES_PASSWORD: :prompt,
+    POSTGRES_HOST: "127.0.0.1",
+    POSTGRES_PORT: 5432,
     WEB_CONCURRENCY: 6,
     RAILS_MAX_THREADS: 8,
     JOB_CONCURRENCY: 4
