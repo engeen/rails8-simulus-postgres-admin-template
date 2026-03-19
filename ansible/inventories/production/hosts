@@ -1,0 +1,13 @@
+[web]
+    DOMAIN ansible_user=root letsencrypt_email=EMAIL domain_name=DOMAIN ip_address=IP
+
+[database]
+    DOMAIN ansible_user=root 
+
+; [queues]
+;     DOMAIN ansible_user=root
+
+[app]
+    DOMAIN ansible_user=root 
+
+

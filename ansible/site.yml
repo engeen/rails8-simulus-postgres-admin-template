@@ -1,0 +1,33 @@
+---
+- name: Apply common configuration to all servers
+  hosts: all
+  become: yes
+  roles:
+    - common
+
+# # - name: Configure queues servers
+# #   hosts: queues
+# #   become: yes
+# #   roles:
+# #     - { role: queues, tags: ['queues'] }
+
+- name: Configure database servers
+  vars_files:
+    - "{{ inventory_dir }}/group_vars/secret_vars.yml"
+  hosts: database
+  become: yes
+  roles:
+    - { role: database, tags: ['database'] }
+
+- name: Configure web servers
+  hosts: web
+  become: yes
+  roles:
+    - { role: web, tags: ['web'] }
+
+
+- name: Configure application servers
+  hosts: app
+  become: yes
+  roles:
+    - { role: app, tags: ['app'] }

@@ -1,0 +1,75 @@
+---
+- name: Install necessary packages
+  apt:
+    name:
+      - libpq-dev
+      - nodejs
+      - libffi-dev
+      - libyaml-dev
+      - libmagickwand-dev
+      - git
+      - imagemagick
+      - libvips
+      - python3
+      - python3-pip
+      - python3-setuptools
+    state: present
+
+- name: Check if ansible is available via apt
+  command: apt-cache search ^ansible$ | grep -q "^ansible "
+  register: ansible_apt_check
+  changed_when: false
+  failed_when: false
+  become: true
+
+- name: Install ansible via apt (if available)
+  apt:
+    name: ansible
+    state: present
+    update_cache: yes
+  become: true
+  when: ansible_apt_check.rc == 0
+
+- name: Install ansible via pip with --break-system-packages (if not available via apt)
+  command: pip3 install ansible --break-system-packages
+  become: true
+  when: ansible_apt_check.rc != 0
+  args:
+    creates: /usr/local/bin/ansible-playbook
+
+- name: Setup app directory
+  file:
+    path: /var/www/{{ appname }}
+    state: directory
+    mode: '0755'
+    owner: "{{ devops_user }}"
+
+- name: Generate an OpenSSH rsa keypair for github
+  become_user: "{{ devops_user }}"
+  community.crypto.openssh_keypair:
+    path: /home/devops/.ssh/id_rsa
+    size: 2048
+
+- name: Find ansible-playbook path
+  command: which ansible-playbook
+  register: ansible_playbook_path
+  changed_when: false
+  failed_when: false
+  become: true
+
+- name: Configure sudoers for devops user to run ansible-playbook
+  copy:
+    content: |
+      # Allow {{ devops_user }} to run ansible-playbook via sudo without password
+      # Only with specific playbook for localhost execution (security)
+      {{ devops_user }} ALL=(ALL) NOPASSWD: {{ ansible_playbook_path.stdout | default('/usr/bin/ansible-playbook') }} -i localhost tracker_domains.yml
+      {{ devops_user }} ALL=(ALL) NOPASSWD: {{ ansible_playbook_path.stdout | default('/usr/bin/ansible-playbook') }} --check -i localhost tracker_domains.yml
+      {{ devops_user }} ALL=(ALL) NOPASSWD: {{ ansible_playbook_path.stdout | default('/usr/bin/ansible-playbook') }} -i localhost add_ip_address.yml -e ip_address=*
+      {{ devops_user }} ALL=(ALL) NOPASSWD: {{ ansible_playbook_path.stdout | default('/usr/bin/ansible-playbook') }} -i localhost remove_ip_address.yml -e ip_address=*
+      {{ devops_user }} ALL=(ALL) NOPASSWD: {{ ansible_playbook_path.stdout | default('/usr/bin/ansible-playbook') }} -i localhost add_domain.yml -e domain=* -e ip_address=*
+      {{ devops_user }} ALL=(ALL) NOPASSWD: {{ ansible_playbook_path.stdout | default('/usr/bin/ansible-playbook') }} -i localhost remove_domain.yml -e domain=* -e ip_address=*
+    dest: /etc/sudoers.d/{{ devops_user }}-ansible
+    mode: '0440'
+    validate: 'visudo -cf %s'
+  become: true
+  when: ansible_playbook_path.rc == 0

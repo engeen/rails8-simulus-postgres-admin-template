@@ -1,0 +1,22 @@
+---
+    - name: Update and upgrade apt packages
+      apt:
+        update_cache: yes
+        upgrade: dist
+
+    - name: Create devops user
+      user:
+        name: "{{ devops_user }}"
+        comment: "DevOps User"
+        shell: /bin/bash
+        createhome: yes
+        
+    - name: Set up authorized SSH key for devops user
+      authorized_key:
+        user: "{{ devops_user }}"
+        state: present
+        key: "{{ lookup('file', devops_ssh_key_file) }}"
+
+    - name: Enable linger for devops user
+      ansible.builtin.command: "loginctl enable-linger devops"
+      register: linger

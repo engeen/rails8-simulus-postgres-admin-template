@@ -1,0 +1,162 @@
+---
+- name: Install necessary packages
+  apt:
+    name:
+      - postgresql
+      - postgresql-contrib
+      - python3-pip
+      - python3-psycopg2
+    state: present
+
+- name: Start and enable PostgreSQL service
+  service:
+    name: postgresql
+    state: started
+    enabled: yes
+
+
+- name: Set up PostgreSQL database
+  become_user: postgres
+  postgresql_db:
+    name: "{{ db_name }}"
+    state: present        
+
+
+- name: Set up PostgreSQL database queue
+  become_user: postgres
+  postgresql_db:
+    name: "{{ queue_db_name }}"
+    state: present        
+
+- name: Set up PostgreSQL database cable
+  become_user: postgres
+  postgresql_db:
+    name: "{{ cable_db_name }}"
+    state: present        
+
+- name: Set up PostgreSQL database cache
+  become_user: postgres
+  postgresql_db:
+    name: "{{ cache_db_name }}"
+    state: present        
+
+
+
+- name: Create PostgreSQL user
+  become_user: postgres
+  postgresql_user:
+    name: "{{ db_user }}"
+    password: "{{ db_password }}"
+    state: present
+    db: "{{ db_name }}"
+
+- name: GRANT ALL PRIVILEGES ON DATABASE dbnamer TO user
+  become_user: postgres
+  postgresql_privs:
+    db: "{{ db_name }}"
+    privs: ALL
+    type: database
+    obj: "{{ db_name }}"
+    role: "{{ db_user }}"
+
+- name: GRANT USAGE, CREATE ON SCHEMA public TO user
+  become_user: postgres
+  postgresql_privs:
+    db: "{{ db_name }}"
+    privs: USAGE,CREATE 
+    type: schema
+    objs: public
+    role: "{{ db_user }}"
+    grant_option: true
+
+
+- name: GRANT ALL PRIVILEGES ON DATABASE queue_db_name TO user
+  become_user: postgres
+  postgresql_privs:
+    db: "{{ queue_db_name }}"
+    privs: ALL
+    type: database
+    obj: "{{ queue_db_name }}"
+    role: "{{ db_user }}"
+
+- name: GRANT USAGE, CREATE ON SCHEMA public TO user for queue db name
+  become_user: postgres
+  postgresql_privs: 
+    db: "{{ queue_db_name }}"
+    privs: USAGE,CREATE 
+    type: schema
+    objs: public
+    role: "{{ db_user }}"
+    grant_option: true
+
+- name: GRANT ALL PRIVILEGES ON DATABASE cable_db_name TO user
+  become_user: postgres
+  postgresql_privs:
+    db: "{{ cable_db_name }}"
+    privs: ALL
+    type: database
+    obj: "{{ cable_db_name }}"
+    role: "{{ db_user }}"
+
+- name: GRANT USAGE, CREATE ON SCHEMA public TO user for cable db name
+  become_user: postgres
+  postgresql_privs: 
+    db: "{{ cable_db_name }}"
+    privs: USAGE,CREATE 
+    type: schema
+    objs: public
+    role: "{{ db_user }}"
+    grant_option: true
+
+
+
+- name: GRANT ALL PRIVILEGES ON DATABASE cache_db_name TO user
+  become_user: postgres
+  postgresql_privs:
+    db: "{{ cache_db_name }}"
+    privs: ALL
+    type: database
+    obj: "{{ cache_db_name }}"
+    role: "{{ db_user }}"
+
+- name: GRANT USAGE, CREATE ON SCHEMA public TO user for cache db name
+  become_user: postgres
+  postgresql_privs: 
+    db: "{{ cache_db_name }}"
+    privs: USAGE,CREATE 
+    type: schema
+    objs: public
+    role: "{{ db_user }}"
+    grant_option: true
+
+
+# BEGIN;
+# CREATE ROLE blazer LOGIN PASSWORD 'secret';
+# GRANT CONNECT ON DATABASE dbname TO blazer;
+# GRANT USAGE ON SCHEMA public TO blazer;
+# GRANT SELECT ON ALL TABLES IN SCHEMA public TO blazer;
+# ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO blazer;
+# COMMIT;
+
+
+
+
+# - name: Allow external connections to PostgreSQL
+#   lineinfile:
+#     path: /etc/postgresql/12/main/postgresql.conf
+#     regexp: '^#?listen_addresses'
+#     line: "listen_addresses = '*'"
+#     state: present
+
+- name: Configure PostgreSQL to allow password authentication
+  lineinfile:
+    path:  /etc/postgresql/16/main/pg_hba.conf
+    regexp: '^#?host'
+    line: "host all all 0.0.0.0/0 md5"
+    state: present
+
+- name: Restart PostgreSQL to apply changes
+  service:
+    name: postgresql
+    state: restarted
+

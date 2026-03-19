@@ -1,0 +1,14 @@
+---
+- name: Install necessary packages
+  apt:
+    name:
+      - python3-pip
+      - python3-psycopg2
+      - redis
+    state: present
+
+- name: Start and enable Redis service
+  service:
+    name: redis-server
+    state: started
+    enabled: yes

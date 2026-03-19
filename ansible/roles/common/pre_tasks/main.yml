@@ -1,0 +1,8 @@
+---
+    - name: Ensure apt lists directory exists
+      file:
+        path: /var/lib/apt/lists
+        state: directory
+        owner: root
+        group: root
+        mode: 0755

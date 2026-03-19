@@ -1,0 +1,480 @@
+---
+# - name: Upgrade system
+#   apt: upgrade=dist update_cache=yes
+
+- name: Ensure cronie or cron is present (Ubuntu/Debian)
+  apt:
+    name: cron
+    state: present
+  become: true
+
+- name: Ensure CA certificates are installed and up to date
+  apt:
+    name: ca-certificates
+    state: latest
+    update_cache: yes
+  become: true
+
+- name: Update CA certificates
+  command: update-ca-certificates
+  become: true
+  changed_when: false
+
+- name: Check nginx version and QUIC support
+  shell: |
+    if command -v nginx >/dev/null 2>&1; then
+      # Get nginx version
+      nginx_version=$(nginx -V 2>&1 | head -1 | grep -oE 'nginx/[0-9]+\.[0-9]+\.[0-9]+' | cut -d'/' -f2)
+      if [ -z "$nginx_version" ]; then
+        echo "not_installed"
+        exit 0
+      fi
+      
+      # Check if version >= 1.25.0
+      major=$(echo "$nginx_version" | cut -d'.' -f1)
+      minor=$(echo "$nginx_version" | cut -d'.' -f2)
+      
+      if [ "$major" -lt 1 ] || ([ "$major" -eq 1 ] && [ "$minor" -lt 25 ]); then
+        echo "needs_upgrade"
+        exit 0
+      fi
+      
+      # Test if quic directive is supported
+      test_config=$(mktemp)
+      echo "events { worker_connections 1024; }" > "$test_config"
+      echo "http { server { listen 443 quic reuseport; ssl_certificate /tmp/test.crt; ssl_certificate_key /tmp/test.key; } }" >> "$test_config"
+      
+      if nginx -t -c "$test_config" 2>&1 | grep -qE "(invalid parameter.*quic|unknown.*quic)"; then
+        echo "needs_upgrade"
+      elif nginx -t -c "$test_config" 2>&1 | grep -qE "(no.*ssl_certificate|ssl_certificate.*defined)"; then
+        echo "installed"
+      else
+        echo "installed"
+      fi
+      rm -f "$test_config"
+    else
+      echo "not_installed"
+    fi
+  register: nginx_status
+  changed_when: false
+  failed_when: false
+
+- name: Set need_rebuild flag
+  set_fact:
+    need_rebuild: "{{ nginx_status.stdout != 'installed' }}"
+
+- name: Install build dependencies for nginx
+  apt:
+    name:
+      - build-essential
+      - libpcre3-dev
+      - zlib1g-dev
+      - git
+      - wget
+      - libxslt1-dev
+      - libgd-dev
+      - libgeoip-dev
+      - libperl-dev
+    state: present
+  become: true
+  when: need_rebuild | bool
+
+- name: Stop nginx service before rebuild
+  shell: systemctl stop nginx || true
+  become: true
+  when: need_rebuild | bool
+  changed_when: false
+
+- name: Create build directory
+  file:
+    path: /tmp/nginx-quic-build
+    state: directory
+  become: true
+  when: need_rebuild | bool
+
+
+- name: Clone QuicTLS (OpenSSL with QUIC support)
+  git:
+    repo: https://github.com/quictls/openssl.git
+    dest: /tmp/nginx-quic-build/quictls
+    version: openssl-3.3.0-quic1
+    force: yes
+  become: true
+  when: need_rebuild | bool
+
+- name: Clean QuicTLS build directory
+  shell: |
+    cd /tmp/nginx-quic-build/quictls
+    make clean 2>/dev/null || true
+    rm -rf Makefile configdata.pm
+  become: true
+  when: need_rebuild | bool
+  failed_when: false
+
+- name: Build QuicTLS
+  shell: |
+    cd /tmp/nginx-quic-build/quictls
+    ./config --prefix=/usr/local/quictls --openssldir=/usr/local/quictls
+    make -j$(nproc)
+    make install
+  become: true
+  when: need_rebuild | bool
+  register: quictls_build_result
+  failed_when: quictls_build_result.rc != 0
+
+- name: Check QuicTLS lib64 directory
+  stat:
+    path: /usr/local/quictls/lib64/libssl.so
+  register: quictls_lib64_check
+  when: need_rebuild | bool
+
+- name: Check QuicTLS lib directory
+  stat:
+    path: /usr/local/quictls/lib/libssl.so
+  register: quictls_lib_check
+  when: need_rebuild | bool
+
+- name: Configure dynamic linker for QuicTLS
+  copy:
+    content: "/usr/local/quictls/lib64\n/usr/local/quictls/lib\n"
+    dest: /etc/ld.so.conf.d/quictls.conf
+  become: true
+  when: need_rebuild | bool
+
+- name: Update dynamic linker cache
+  command: ldconfig
+  become: true
+  when: need_rebuild | bool
+
+- name: Download nginx 1.27.0 source from official site
+  shell: |
+    cd /tmp/nginx-quic-build
+    wget -O nginx-1.27.0.tar.gz https://nginx.org/download/nginx-1.27.0.tar.gz || \
+    curl -L -o nginx-1.27.0.tar.gz https://nginx.org/download/nginx-1.27.0.tar.gz
+  become: true
+  when: need_rebuild | bool
+
+- name: Extract nginx source
+  unarchive:
+    src: /tmp/nginx-quic-build/nginx-1.27.0.tar.gz
+    dest: /tmp/nginx-quic-build/
+    remote_src: yes
+  become: true
+  when: need_rebuild | bool
+
+- name: Rename nginx directory to nginx-quic for consistency
+  shell: |
+    cd /tmp/nginx-quic-build
+    if [ -d nginx-1.27.0 ] && [ ! -d nginx-quic ]; then
+      mv nginx-1.27.0 nginx-quic
+    fi
+  become: true
+  when: need_rebuild | bool
+
+- name: Configure nginx-quic
+  shell: |
+    export LD_LIBRARY_PATH=/usr/local/quictls/lib64:/usr/local/quictls/lib:$LD_LIBRARY_PATH
+    export PKG_CONFIG_PATH=/usr/local/quictls/lib64/pkgconfig:/usr/local/quictls/lib/pkgconfig:$PKG_CONFIG_PATH
+    cd /tmp/nginx-quic-build/nginx-quic
+    ./configure \
+      --prefix=/etc/nginx \
+      --sbin-path=/usr/sbin/nginx \
+      --modules-path=/usr/lib/nginx/modules \
+      --conf-path=/etc/nginx/nginx.conf \
+      --error-log-path=/var/log/nginx/error.log \
+      --http-log-path=/var/log/nginx/access.log \
+      --pid-path=/var/run/nginx.pid \
+      --lock-path=/var/run/nginx.lock \
+      --http-client-body-temp-path=/var/cache/nginx/client_temp \
+      --http-proxy-temp-path=/var/cache/nginx/proxy_temp \
+      --http-fastcgi-temp-path=/var/cache/nginx/fastcgi_temp \
+      --http-uwsgi-temp-path=/var/cache/nginx/uwsgi_temp \
+      --http-scgi-temp-path=/var/cache/nginx/scgi_temp \
+      --user=www-data \
+      --group=www-data \
+      --with-http_ssl_module \
+      --with-http_realip_module \
+      --with-http_addition_module \
+      --with-http_sub_module \
+      --with-http_dav_module \
+      --with-http_flv_module \
+      --with-http_mp4_module \
+      --with-http_gunzip_module \
+      --with-http_gzip_static_module \
+      --with-http_random_index_module \
+      --with-http_secure_link_module \
+      --with-http_stub_status_module \
+      --with-http_auth_request_module \
+      --with-threads \
+      --with-stream \
+      --with-stream_ssl_module \
+      --with-stream_ssl_preread_module \
+      --with-stream_realip_module \
+      --with-http_slice_module \
+      --with-file-aio \
+      --with-http_v2_module \
+      --with-http_v3_module \
+      --with-openssl=/tmp/nginx-quic-build/quictls \
+      --with-openssl-opt=enable-tls1_3
+  become: true
+  when: need_rebuild | bool
+  register: nginx_configure_result
+  failed_when: nginx_configure_result.rc != 0
+
+- name: Build nginx-quic
+  shell: |
+    export LD_LIBRARY_PATH=/usr/local/quictls/lib64:/usr/local/quictls/lib:$LD_LIBRARY_PATH
+    cd /tmp/nginx-quic-build/nginx-quic
+    make -j$(nproc)
+    make install
+  become: true
+  when: need_rebuild | bool
+  register: nginx_build_result
+  failed_when: nginx_build_result.rc != 0
+
+- name: Update dynamic linker cache after nginx installation
+  command: ldconfig
+  become: true
+  when: need_rebuild | bool
+
+- name: Verify nginx-quic installation
+  shell: |
+    set -e
+    result="not_installed"
+    nginx_test_output=""
+    if command -v nginx >/dev/null 2>&1; then
+      # Prefer full path so we test the just-installed binary
+      nginx_bin=$(command -v nginx)
+      test_config=$(mktemp)
+      trap "rm -f $test_config" EXIT
+      echo "events { worker_connections 1024; }" > "$test_config"
+      echo "http { server { listen 443 quic reuseport; ssl_certificate /tmp/test.crt; ssl_certificate_key /tmp/test.key; } }" >> "$test_config"
+      nginx_test_output=$("$nginx_bin" -t -c "$test_config" 2>&1) || true
+      # If nginx says "invalid parameter" or "unknown" for quic, it's not supported
+      if echo "$nginx_test_output" | grep -qE "(invalid parameter.*quic|unknown.*quic)"; then
+        result="not_installed"
+      # If nginx complains about missing/invalid SSL cert but accepts quic directive, it's installed
+      elif echo "$nginx_test_output" | grep -qE "(no.*ssl_certificate|ssl_certificate.*defined|cannot load certificate|BIO_new_file|No such file|could not be read)"; then
+        result="installed"
+      elif "$nginx_bin" -t -c "$test_config" >/dev/null 2>&1; then
+        result="installed"
+      else
+        result="not_installed"
+      fi
+    fi
+    echo "RESULT: $result"
+    echo "NGINX_TEST_OUTPUT: $nginx_test_output"
+  register: nginx_quic_verify
+  changed_when: false
+  failed_when: false
+  when: need_rebuild | bool
+
+- name: Fail if nginx-quic was not installed correctly
+  fail:
+    msg: >-
+      nginx-quic was built but http3 support verification failed.
+      Verify output (result + nginx -t output): {{ nginx_quic_verify.stdout | default('N/A') }}
+  when: (need_rebuild | default('false') | bool) and (nginx_quic_verify.stdout is defined) and (not nginx_quic_verify.stdout is search('RESULT.*installed'))
+
+- name: Create nginx directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: www-data
+    group: www-data
+  become: true
+  loop:
+    - /var/cache/nginx/client_temp
+    - /var/cache/nginx/proxy_temp
+    - /var/cache/nginx/fastcgi_temp
+    - /var/cache/nginx/uwsgi_temp
+    - /var/cache/nginx/scgi_temp
+    - /var/log/nginx
+  when: need_rebuild | bool
+
+- name: Create systemd service for nginx-quic
+  copy:
+    content: |
+      [Unit]
+      Description=A high performance web server and a reverse proxy server
+      After=network.target remote-fs.target nss-lookup.target
+
+      [Service]
+      Type=forking
+      PIDFile=/run/nginx.pid
+      ExecStartPre=/usr/sbin/nginx -t -q -g 'daemon on; master_process on;'
+      ExecStart=/usr/sbin/nginx -g 'daemon on; master_process on;'
+      ExecReload=/bin/kill -s HUP $MAINPID
+      ExecStop=/bin/kill -s TERM $MAINPID
+      TimeoutStopSec=5
+      KillMode=mixed
+      PrivateTmp=true
+
+      [Install]
+      WantedBy=multi-user.target
+    dest: /etc/systemd/system/nginx.service
+  become: true
+  when: need_rebuild | bool
+
+- name: Reload systemd daemon
+  systemd:
+    daemon_reload: yes
+  become: true
+  when: need_rebuild | bool
+
+- name: Enable nginx service
+  systemd:
+    name: nginx
+    enabled: yes
+  become: true
+  when: need_rebuild | bool
+
+- name: Clean up build directory
+  file:
+    path: /tmp/nginx-quic-build
+    state: absent
+  become: true
+  when: need_rebuild | bool
+
+- name: Ensure nginx sites-enabled and sites-available exist
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: www-data
+    group: www-data
+  become: true
+  loop:
+    - /etc/nginx/sites-enabled
+    - /etc/nginx/sites-available
+
+- name: Ensure nginx cache and log directories exist
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: www-data
+    group: www-data
+  become: true
+  loop:
+    - /var/cache/nginx/client_temp
+    - /var/cache/nginx/proxy_temp
+    - /var/cache/nginx/fastcgi_temp
+    - /var/cache/nginx/uwsgi_temp
+    - /var/cache/nginx/scgi_temp
+    - /var/log/nginx
+
+- name: Ensure nginx systemd service is installed
+  copy:
+    content: |
+      [Unit]
+      Description=A high performance web server and a reverse proxy server
+      After=network.target remote-fs.target nss-lookup.target
+
+      [Service]
+      Type=forking
+      PIDFile=/run/nginx.pid
+      ExecStartPre=/usr/sbin/nginx -t -q -g 'daemon on; master_process on;'
+      ExecStart=/usr/sbin/nginx -g 'daemon on; master_process on;'
+      ExecReload=/bin/kill -s HUP $MAINPID
+      ExecStop=/bin/kill -s TERM $MAINPID
+      TimeoutStopSec=5
+      KillMode=mixed
+      PrivateTmp=true
+
+      [Install]
+      WantedBy=multi-user.target
+    dest: /etc/systemd/system/nginx.service
+  become: true
+
+- name: Reload systemd after nginx unit
+  systemd:
+    daemon_reload: yes
+  become: true
+
+- name: Ensure nginx service is enabled
+  systemd:
+    name: nginx
+    enabled: yes
+  become: true
+
+- name: Install main nginx configuration
+  template:
+    src: "{{ inventory_dir }}/templates/nginx-main.conf.j2"
+    dest: /etc/nginx/nginx.conf
+    backup: yes
+  notify: reload nginx
+
+- name: Check if path exists
+  stat:
+    path:  /etc/letsencrypt/live/{{ domain_name }}
+  register: le_path
+
+
+- name: Setup SSL configuration
+  block:
+    - name: install letsencrypt
+      apt: name=letsencrypt state=latest
+
+    - name: create letsencrypt directory
+      file: name=/var/www/letsencrypt state=directory
+
+    - name: Remove default nginx config
+      file: name=/etc/nginx/sites-enabled/default state=absent
+
+    - name: Install nginx site for letsencrypt requests
+      template:
+        src: "{{ inventory_dir }}/templates/nginx-http.j2"
+        dest: /etc/nginx/sites-enabled/http
+
+    - name: Reload nginx to activate letsencrypt site
+      service: name=nginx state=restarted
+
+    - name: Create letsencrypt certificate
+      shell: letsencrypt certonly -n --webroot -w /var/www/letsencrypt -m {{ letsencrypt_email }} --agree-tos -d {{ domain_name }}
+      args:
+        creates: /etc/letsencrypt/live/{{ domain_name }}
+
+    - name: Remove default nginx config
+      file: name=/etc/nginx/sites-enabled/http state=absent
+
+  when: not le_path.stat.exists
+
+
+- name: Check if dhparams exists
+  stat:
+    path: /etc/nginx/dhparams.pem
+  register: dhparams_file
+
+- name: Generate dhparams
+  block: 
+    - name: Generate dhparams
+      shell: openssl dhparam -out /etc/nginx/dhparams.pem 2048
+      args:
+        creates: /etc/nginx/dhparams.pem
+  when: not dhparams_file.stat.exists
+
+- name: Install nginx site for specified site
+  template:
+    src: "{{ inventory_dir }}/templates/nginx.conf.j2"
+    dest: /etc/nginx/sites-enabled/ioladecor
+
+- name: Test nginx configuration
+  command: nginx -t
+  register: nginx_test_result
+  changed_when: false
+  failed_when: false
+
+- name: Reload nginx to activate specified site
+  service: name=nginx state=restarted
+  when: nginx_test_result.rc == 0
+  ignore_errors: yes
+
+- name: Fail if nginx configuration is invalid
+  fail:
+    msg: "nginx configuration test failed. Please check the configuration. Error: {{ nginx_test_result.stderr | default(nginx_test_result.stdout) }}"
+  when: nginx_test_result.rc != 0
+
+- name: Add letsencrypt cronjob for cert renewal
+  cron:
+    name: letsencrypt_renewal
+    special_time: weekly
+    job: certbot renew --quiet --deploy-hook "systemctl reload nginx" 2>&1 | logger -t certbot-renew
