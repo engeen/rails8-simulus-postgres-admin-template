@@ -1,0 +1,30 @@
+<% content_for :title, "Admin Sign in" %>
+
+<div class="row justify-content-center">
+  <div class="col-12 col-md-8 col-lg-5">
+    <section class="admin-card">
+      <h1 class="h3 mb-4">Admin Sign in</h1>
+
+      <%= form_for(resource, as: resource_name, url: session_path(resource_name), html: { class: "d-grid gap-3" }) do |f| %>
+        <div>
+          <%= f.label :email, class: "form-label" %>
+          <%= f.email_field :email, autofocus: true, autocomplete: "email", class: "form-control" %>
+        </div>
+
+        <div>
+          <%= f.label :password, class: "form-label" %>
+          <%= f.password_field :password, autocomplete: "current-password", class: "form-control" %>
+        </div>
+
+        <% if devise_mapping.rememberable? %>
+          <div class="form-check">
+            <%= f.check_box :remember_me, class: "form-check-input" %>
+            <%= f.label :remember_me, class: "form-check-label" %>
+          </div>
+        <% end %>
+
+        <%= f.submit "Sign in", class: "btn btn-primary" %>
+      <% end %>
+    </section>
+  </div>
+</div>
