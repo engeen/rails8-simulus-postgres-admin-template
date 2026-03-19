@@ -1,0 +1,20 @@
+[Unit]
+Description=Solid queue for <%= settings[:application] %>
+After=network.target
+ConditionPathExists=<%= paths.current %>
+
+[Service]
+PIDFile=<%= paths.current %>/tmp/pids/solid_queue.pid
+ExecStart=/bin/bash -lc 'exec bundle exec --keep-file-descriptors rails solid_queue:start'
+ExecStartPost=/bin/bash -c 'echo $MAINPID > <%= paths.current %>/tmp/pids/solid_queue.pid'
+KillMode=mixed
+Restart=always
+StandardInput=null
+SyslogIdentifier=%n
+TimeoutStopSec=5
+
+Type=simple
+WorkingDirectory=<%= paths.current %>
+
+[Install]
+WantedBy=default.target

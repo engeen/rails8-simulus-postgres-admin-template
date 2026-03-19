@@ -369,6 +369,7 @@ GEM
     thruster (0.1.19-arm64-darwin)
     thruster (0.1.19-x86_64-linux)
     timeout (0.6.1)
+    tomo (1.21.2)
     tsort (0.2.0)
     turbo-rails (2.0.23)
       actionpack (>= 7.1.0)
@@ -428,6 +429,7 @@ DEPENDENCIES
   solid_queue
   stimulus-rails
   thruster
+  tomo
   turbo-rails
   tzinfo-data
   web-console
