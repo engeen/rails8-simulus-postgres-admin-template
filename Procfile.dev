@@ -1,0 +1,2 @@
+queue: env OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES PGGSSENCMODE=disable rails solid_queue:start
+web: env OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES PGGSSENCMODE=disable rails s -p 3000
