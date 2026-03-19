@@ -3,22 +3,44 @@ default: &default
   encoding: unicode
   max_connections: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>
   pool: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>
+  username: <%= ENV.fetch("POSTGRES_USER", "postgres") %>
+  password: <%= ENV["POSTGRES_PASSWORD"] %>
+  host: <%= ENV.fetch("POSTGRES_HOST", "localhost") %>
+  port: <%= ENV.fetch("POSTGRES_PORT", 5432) %>
 
 development:
-  <<: *default
-  database: pub_development
-  username: <%= ENV.fetch("POSTGRES_USER", "postgres") %>
-  password: <%= ENV["POSTGRES_PASSWORD"] %>
-  host: <%= ENV.fetch("POSTGRES_HOST", "localhost") %>
-  port: <%= ENV.fetch("POSTGRES_PORT", 5432) %>
+  primary:
+    <<: *default
+    database: pub_development
+  cache:
+    <<: *default
+    database: pub_development_cache
+    migrations_paths: db/cache_migrate
+  queue:
+    <<: *default
+    database: pub_development_queue
+    migrations_paths: db/queue_migrate
+  cable:
+    <<: *default
+    database: pub_development_cable
+    migrations_paths: db/cable_migrate
 
 test:
-  <<: *default
-  database: pub_test
-  username: <%= ENV.fetch("POSTGRES_USER", "postgres") %>
-  password: <%= ENV["POSTGRES_PASSWORD"] %>
-  host: <%= ENV.fetch("POSTGRES_HOST", "localhost") %>
-  port: <%= ENV.fetch("POSTGRES_PORT", 5432) %>
+  primary:
+    <<: *default
+    database: pub_test
+  cache:
+    <<: *default
+    database: pub_test_cache
+    migrations_paths: db/cache_migrate
+  queue:
+    <<: *default
+    database: pub_test_queue
+    migrations_paths: db/queue_migrate
+  cable:
+    <<: *default
+    database: pub_test_cable
+    migrations_paths: db/cable_migrate
 
 production:
   primary:
